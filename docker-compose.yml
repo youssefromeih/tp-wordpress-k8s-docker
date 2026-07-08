@@ -1,0 +1,69 @@
+name: wordpress-client
+
+services:
+  secrets-init:
+    image: alpine:3.20
+    command: >
+      sh -c 'set -eu;
+      if [ ! -s /run/local-secrets/mysql_password ]; then
+        tr -dc A-Za-z0-9 </dev/urandom | head -c 32 > /run/local-secrets/mysql_password;
+        chmod 0444 /run/local-secrets/mysql_password;
+        echo "Mot de passe MySQL généré dans un volume Docker non versionné.";
+      else
+        echo "Mot de passe MySQL déjà présent.";
+      fi'
+    volumes:
+      - wp-secrets:/run/local-secrets
+
+  db:
+    image: mysql:8.4
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+    environment:
+      MYSQL_DATABASE: wordpress
+      MYSQL_USER: wordpress
+      MYSQL_PASSWORD_FILE: /run/local-secrets/mysql_password
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - db-data:/var/lib/mysql
+      - wp-secrets:/run/local-secrets:ro
+    networks:
+      - wp-internal
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uwordpress -p$$(cat /run/local-secrets/mysql_password) --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    restart: unless-stopped
+
+  wordpress:
+    image: wordpress:6.8.2-php8.3-apache
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD_FILE: /run/local-secrets/mysql_password
+    volumes:
+      - wp-data:/var/www/html
+      - wp-secrets:/run/local-secrets:ro
+    ports:
+      # Port hôte attribué automatiquement pour éviter les conflits entre clients.
+      # Voir le port réel avec : docker compose ps wordpress
+      - "127.0.0.1::80"
+    networks:
+      - wp-internal
+    restart: unless-stopped
+
+volumes:
+  db-data:
+  wp-data:
+  wp-secrets:
+
+networks:
+  wp-internal:
+    driver: bridge
